@@ -1,0 +1,393 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>Instaframe</title>
+<style>
+  :root {
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Arial, sans-serif;
+    color: #0f0f0f;
+    background: #f6f6f6;
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; }
+  .bar {
+    position: sticky;
+    top: 0;
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    padding: 12px 16px;
+    background: #fff;
+    border-bottom: 1px solid #e2e2e2;
+    z-index: 10;
+  }
+  .bar input[type="text"] {
+    flex: 1;
+    min-width: 120px;
+    padding: 8px 10px;
+    border: 1px solid #ccc;
+    border-radius: 6px;
+    font-size: 14px;
+  }
+  button {
+    padding: 8px 14px;
+    border: none;
+    border-radius: 6px;
+    font-size: 14px;
+    cursor: pointer;
+    background: #3b4fe0;
+    color: #fff;
+  }
+  button:disabled { opacity: 0.5; cursor: default; }
+  button.secondary { background: #e2e2e2; color: #222; }
+  #status {
+    padding: 8px 16px;
+    font-size: 13px;
+    color: #666;
+    min-height: 1.5em;
+  }
+  #grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(140px, 1fr));
+    gap: 4px;
+    padding: 16px;
+  }
+  .tile {
+    position: relative;
+    aspect-ratio: 1;
+    border-radius: 6px;
+    overflow: hidden;
+    cursor: pointer;
+    border: 3px solid transparent;
+  }
+  .tile img {
+    width: 100%;
+    height: 100%;
+    object-fit: cover;
+    display: block;
+  }
+  .tile.selected { border-color: #3b4fe0; }
+  .tile .check {
+    position: absolute;
+    top: 6px;
+    right: 6px;
+    width: 20px;
+    height: 20px;
+    border-radius: 50%;
+    background: rgba(0,0,0,0.5);
+    color: #fff;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    font-size: 13px;
+  }
+  .tile.selected .check { background: #3b4fe0; }
+  .tile .badge {
+    position: absolute;
+    top: 6px;
+    left: 6px;
+    padding: 2px 6px;
+    border-radius: 4px;
+    background: rgba(0,0,0,0.55);
+    color: #fff;
+    font-size: 11px;
+    display: flex;
+    align-items: center;
+    gap: 3px;
+  }
+  .tile .badge-btn {
+    border: none;
+    cursor: pointer;
+    font-family: inherit;
+  }
+  .tile .badge-btn:hover { background: rgba(59,79,224,0.9); }
+  .tile .badge-btn:disabled { opacity: 0.6; cursor: default; }
+  .tile .tooltip {
+    position: absolute;
+    left: 0;
+    right: 0;
+    bottom: 0;
+    padding: 6px 8px;
+    background: linear-gradient(transparent, rgba(0,0,0,0.85));
+    color: #fff;
+    font-size: 11px;
+    line-height: 1.35;
+    max-height: 100%;
+    overflow: hidden;
+    opacity: 0;
+    transition: opacity 0.1s;
+    pointer-events: none;
+  }
+  .tile:hover .tooltip { opacity: 1; }
+  #empty {
+    padding: 60px 20px;
+    text-align: center;
+    color: #888;
+  }
+</style>
+</head>
+<body>
+  <div class="bar">
+    <input id="username" type="text" placeholder="Instagram username" />
+    <button id="startBtn">Scan</button>
+    <button id="stopBtn" class="secondary" disabled>Stop</button>
+    <button id="expandBtn" class="secondary" disabled>Expand galleries (<span id="carouselCount">0</span>)</button>
+    <button id="downloadBtn" disabled>Download selected (<span id="selCount">0</span>)</button>
+  </div>
+  <div id="status"></div>
+  <p id="empty">Enter a username and hit Scan — image posts will appear here as they're found. Click any to select it, then download only the ones you want.</p>
+  <div id="grid"></div>
+
+<script>
+const usernameEl = document.getElementById('username');
+const startBtn = document.getElementById('startBtn');
+const stopBtn = document.getElementById('stopBtn');
+const expandBtn = document.getElementById('expandBtn');
+const carouselCountEl = document.getElementById('carouselCount');
+const downloadBtn = document.getElementById('downloadBtn');
+const selCountEl = document.getElementById('selCount');
+const statusEl = document.getElementById('status');
+const gridEl = document.getElementById('grid');
+const emptyEl = document.getElementById('empty');
+
+let selected = new Map(); // shortcode -> post
+let unexpandedCarousels = new Map(); // shortcode -> {post, tile}
+let currentUsername = '';
+let evtSource = null;
+
+function setStatus(msg) {
+  statusEl.textContent = msg;
+}
+
+function updateDownloadButton() {
+  selCountEl.textContent = selected.size;
+  downloadBtn.disabled = selected.size === 0;
+}
+
+function updateExpandButton() {
+  carouselCountEl.textContent = unexpandedCarousels.size;
+  expandBtn.disabled = unexpandedCarousels.size === 0;
+}
+
+// insertBefore: an existing tile element to insert this one ahead of, so
+// an expanded carousel's slides land exactly where its cover was — not at
+// the end of the grid, which would put a gallery expanded late out of
+// chronological order with everything scanned before it.
+function addTile(post, insertBefore) {
+  emptyEl.style.display = 'none';
+  const tile = document.createElement('div');
+  tile.className = 'tile';
+  tile.dataset.shortcode = post.shortcode;
+
+  const img = document.createElement('img');
+  img.src = post.thumbUrl;
+  img.alt = post.alt || '';
+  img.loading = 'lazy';
+
+  const check = document.createElement('div');
+  check.className = 'check';
+  check.textContent = '✓';
+
+  tile.append(img, check);
+
+  if (post.isCarousel) {
+    const badge = document.createElement('button');
+    badge.className = 'badge badge-btn';
+    badge.textContent = '🖼 expand';
+    badge.title = 'Expand this gallery';
+    badge.addEventListener('click', (e) => {
+      e.stopPropagation(); // don't also toggle selection on the tile underneath
+      expandOne(post.shortcode);
+    });
+    tile.append(badge);
+    unexpandedCarousels.set(post.shortcode, { post, tile });
+    updateExpandButton();
+  } else if (post.slideIndex) {
+    const badge = document.createElement('div');
+    badge.className = 'badge';
+    badge.textContent = post.slideIndex + '/' + post.slideTotal;
+    tile.append(badge);
+  }
+
+  if (post.alt) {
+    const tooltip = document.createElement('div');
+    tooltip.className = 'tooltip';
+    tooltip.textContent = post.alt;
+    tile.append(tooltip);
+  }
+
+  tile.addEventListener('click', () => {
+    if (selected.has(post.shortcode)) {
+      selected.delete(post.shortcode);
+      tile.classList.remove('selected');
+    } else {
+      selected.set(post.shortcode, post);
+      tile.classList.add('selected');
+    }
+    updateDownloadButton();
+  });
+
+  if (insertBefore) {
+    gridEl.insertBefore(tile, insertBefore);
+  } else {
+    gridEl.appendChild(tile);
+  }
+}
+
+// expandInFlight guards against the same gallery being expanded twice at
+// once (e.g. its own button double-clicked, or clicked while the bulk
+// "Expand galleries" pass is already handling it) — not against running
+// several *different* galleries concurrently, which this deliberately
+// still never does (see expandCarousels' comment on why).
+let expandInFlight = new Set();
+
+async function expandOne(shortcode) {
+  if (expandInFlight.has(shortcode)) return;
+  const entry = unexpandedCarousels.get(shortcode);
+  if (!entry) return; // already expanded, or never was a carousel
+  const { post, tile } = entry;
+
+  expandInFlight.add(shortcode);
+  const badge = tile.querySelector('.badge-btn');
+  if (badge) { badge.disabled = true; badge.textContent = '…'; }
+  setStatus('Opening gallery post — ' + post.url);
+
+  try {
+    const res = await fetch('/api/expand', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ url: post.url }),
+    });
+    if (res.ok) {
+      const data = await res.json();
+      for (const slide of data.posts || []) {
+        addTile(slide, tile); // insert right where the cover was
+      }
+      tile.remove(); // cover tile is superseded by its own slides now
+      unexpandedCarousels.delete(shortcode);
+      setStatus('Expanded ' + (data.posts || []).length + ' image(s) from that gallery.');
+    } else {
+      setStatus('Could not open gallery: ' + (await res.text()) + ' — you can retry.');
+      if (badge) { badge.disabled = false; badge.textContent = '🖼 expand'; }
+    }
+  } catch (err) {
+    setStatus('Could not open gallery: ' + err.message + ' — you can retry.');
+    if (badge) { badge.disabled = false; badge.textContent = '🖼 expand'; }
+  }
+  expandInFlight.delete(shortcode);
+  updateExpandButton();
+}
+
+function expandCarousels() {
+  // Snapshot the keys — expandOne itself is what actually keeps each
+  // entry tracked until it truly succeeds (see its own comment), so a
+  // failure here doesn't lose anything, it just leaves that one
+  // re-clickable.
+  const shortcodes = Array.from(unexpandedCarousels.keys());
+  expandBtn.disabled = true;
+
+  (async () => {
+    for (const shortcode of shortcodes) {
+      if (!unexpandedCarousels.has(shortcode)) continue; // already handled
+      await expandOne(shortcode);
+      // Randomized, not fixed — a tight, metronomic cadence is itself a
+      // bot signal independent of raw speed. Deliberately sequential too:
+      // running several of these at once would mean multiple concurrent
+      // requests from the same session, a much stronger tell than request
+      // rate alone, so that's not something to trade for speed here.
+      await new Promise((r) => setTimeout(r, 1000 + Math.random() * 1200));
+    }
+    if (unexpandedCarousels.size === 0) setStatus('Done expanding galleries.');
+    expandBtn.disabled = unexpandedCarousels.size === 0;
+  })();
+}
+
+function startScan() {
+  const username = usernameEl.value.trim().replace(/^@/, '');
+  if (!username) return;
+  currentUsername = username;
+  gridEl.innerHTML = '';
+  selected.clear();
+  updateDownloadButton();
+  unexpandedCarousels.clear();
+  updateExpandButton();
+  emptyEl.style.display = 'block';
+  emptyEl.textContent = 'Starting...';
+  setStatus('');
+
+  fetch('/api/scan', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ username }),
+  }).then((res) => {
+    if (!res.ok) {
+      return res.text().then((t) => { throw new Error(t || 'failed to start scan'); });
+    }
+    startBtn.disabled = true;
+    stopBtn.disabled = false;
+    listenForEvents();
+  }).catch((err) => {
+    setStatus('Error: ' + err.message);
+  });
+}
+
+function listenForEvents() {
+  if (evtSource) evtSource.close();
+  evtSource = new EventSource('/api/events');
+  evtSource.onmessage = (e) => {
+    const payload = JSON.parse(e.data);
+    if (payload.type === 'post') {
+      addTile(payload.post);
+    } else if (payload.type === 'status') {
+      setStatus(payload.message);
+    } else if (payload.type === 'error') {
+      setStatus('Error: ' + payload.message);
+      finishScan();
+    } else if (payload.type === 'done') {
+      finishScan();
+    }
+  };
+  evtSource.onerror = () => {
+    finishScan();
+  };
+}
+
+function finishScan() {
+  startBtn.disabled = false;
+  stopBtn.disabled = true;
+  if (evtSource) { evtSource.close(); evtSource = null; }
+}
+
+function stopScan() {
+  fetch('/api/stop', { method: 'POST' });
+}
+
+function downloadSelected() {
+  const urls = Array.from(selected.values()).map((p) => p.thumbUrl);
+  downloadBtn.disabled = true;
+  setStatus('Downloading ' + urls.length + ' image(s)...');
+  fetch('/api/download', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ username: currentUsername, urls }),
+  }).then((res) => res.json()).then((data) => {
+    const savedCount = (data.saved || []).length;
+    const errCount = (data.errors || []).length;
+    setStatus('Saved ' + savedCount + ' image(s)' + (errCount ? ' (' + errCount + ' failed)' : '') + '.');
+    updateDownloadButton();
+  }).catch((err) => {
+    setStatus('Download error: ' + err.message);
+    downloadBtn.disabled = false;
+  });
+}
+
+startBtn.addEventListener('click', startScan);
+stopBtn.addEventListener('click', stopScan);
+expandBtn.addEventListener('click', expandCarousels);
+downloadBtn.addEventListener('click', downloadSelected);
+usernameEl.addEventListener('keydown', (e) => { if (e.key === 'Enter') startScan(); });
+</script>
+</body>
+</html>
