@@ -181,28 +181,30 @@ func (s *Scanner) waitPastBlock() error {
 	}
 }
 
-// collectPostsScript finds every grid image whose alt text starts with
-// "Photo" — Instagram's own generated accessible description, which is
-// only ever written for a plain photo post, not a video or reel — then
-// walks up to the nearest real <a href> to get the permalink. A cover
-// tagged "Carousel" is still a photo-led album and kept; anything the
-// script can't confidently confirm as photo-led is left out rather than
-// guessed at.
+// collectPostsScript finds every grid tile linking to a plain post
+// permalink (/p/<shortcode>/) and reads its thumbnail. Reels and videos
+// live under a distinct /reel/<shortcode>/ permalink instead, so matching
+// on /p/ alone already excludes them — confirmed against a real profile's
+// grid, including several Reels (each tagged with a "Clip" icon, none of
+// them ever under a /p/ URL). A cover tagged "Carousel" is still a
+// photo-led album and kept.
+//
+// This used to instead select on img[alt^="Photo "] — Instagram's
+// auto-generated accessible description ("Photo by X on <date>...") shown
+// to logged-out viewers. That description simply doesn't exist for a
+// logged-in session: there, alt is the post's own caption text instead,
+// so the old selector silently matched nothing. Permalink shape is the
+// stable signal across both.
 const collectPostsScript = `(() => {
-	const imgs = Array.from(document.querySelectorAll('img[alt^="Photo "]'));
+	const anchors = Array.from(document.querySelectorAll('a[href*="/p/"]'));
 	const out = [];
-	for (const img of imgs) {
-		let el = img;
-		let hops = 0;
-		while (el && el.tagName !== 'A' && hops < 6) {
-			el = el.parentElement;
-			hops++;
-		}
-		if (!el || el.tagName !== 'A') continue;
-		const href = el.getAttribute('href') || '';
+	for (const a of anchors) {
+		const href = a.getAttribute('href') || '';
 		const m = href.match(/\/p\/([^\/]+)\//);
 		if (!m) continue;
-		const svgLabels = Array.from(el.querySelectorAll('svg')).map(s => s.getAttribute('aria-label'));
+		const img = a.querySelector('img');
+		if (!img) continue;
+		const svgLabels = Array.from(a.querySelectorAll('svg')).map(s => s.getAttribute('aria-label'));
 		out.push({
 			shortcode: m[1],
 			url: 'https://www.instagram.com' + href,

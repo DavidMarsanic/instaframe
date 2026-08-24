@@ -358,6 +358,12 @@ function finishScan() {
   startBtn.disabled = false;
   stopBtn.disabled = true;
   if (evtSource) { evtSource.close(); evtSource = null; }
+  // addTile() is what normally hides the "Starting..." placeholder — if
+  // the scan ended without finding a single post, that never happens, and
+  // it would otherwise sit there claiming to still be starting forever.
+  if (gridEl.children.length === 0) {
+    emptyEl.textContent = 'No image posts found.';
+  }
 }
 
 function stopScan() {
